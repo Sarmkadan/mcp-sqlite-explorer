@@ -659,79 +659,184 @@ public sealed partial class SqliteExplorer : IDisposable, ISqliteCatalog
         if (string.IsNullOrWhiteSpace(sql))
             throw new ArgumentException("SQL statement must not be empty.", nameof(sql));
 
-        var stripped = StripComments(sql).Trim();
-        if (stripped.Length == 0)
+        var tokens = TokenizeSql(sql)
+            .Where(token => token.Kind is not (SqlTokenKind.Whitespace or SqlTokenKind.Comment))
+            .ToList();
+        if (tokens.Count == 0)
             throw new ArgumentException("SQL statement must not be empty.", nameof(sql));
 
-        // Disallow batching: one statement per call. A trailing semicolon is fine.
-        var withoutTrailing = stripped.TrimEnd(';').Trim();
-        if (withoutTrailing.Contains(';'))
-            throw new ArgumentException("Only a single SQL statement is allowed.", nameof(sql));
+        // Disallow batching: one statement per call. Trailing semicolons are fine.
+        var separatorSeen = false;
+        foreach (var token in tokens)
+        {
+            if (separatorSeen && token.Text != ";")
+                throw new ArgumentException("Only a single SQL statement is allowed.", nameof(sql));
+            separatorSeen |= token.Text == ";";
+        }
 
-        var firstWord = withoutTrailing.Split(
-            (char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.ToUpperInvariant();
-
+        var firstWord = tokens[0].Kind == SqlTokenKind.Word ? tokens[0].Text.ToUpperInvariant() : null;
         var isRead = firstWord is "SELECT" or "WITH";
         if (!isRead)
             throw new ArgumentException(
                 "Only read-only SELECT (or WITH ... SELECT) statements are permitted.", nameof(sql));
 
-        // A CTE could still wrap a writing statement (WITH ... DELETE ...). Reject
-        // the write keywords outright when they appear as standalone tokens.
-        if (ContainsWriteKeyword(withoutTrailing))
+        // A CTE could still wrap a writing statement (WITH ... DELETE ...). Only bare words are
+        // checked, so literals, quoted identifiers and function names such as replace(...) pass.
+        if (ContainsWriteKeyword(tokens))
             throw new ArgumentException(
                 "Statement contains a write operation, which is not permitted.", nameof(sql));
     }
 
+    // Keywords that start a write statement wherever they appear as a bare word.
     private static readonly string[] WriteKeywords =
     [
         "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE",
-        "REPLACE", "TRUNCATE", "ATTACH", "DETACH", "REINDEX", "VACUUM", "PRAGMA",
+        "TRUNCATE", "ATTACH", "DETACH", "REINDEX", "VACUUM", "PRAGMA",
     ];
 
-    private static bool ContainsWriteKeyword(string sql)
+    /// <summary>
+    /// Returns <c>true</c> when a bare word in <paramref name="tokens"/> is a write keyword.
+    /// <c>REPLACE</c> is only a statement keyword in statement position (first token, or right
+    /// after the closing parenthesis of a CTE body, as in <c>WITH x AS (...) REPLACE INTO t</c>).
+    /// </summary>
+    private static bool ContainsWriteKeyword(IReadOnlyList<SqlToken> tokens)
     {
-        var tokens = sql.Split(
-            [' ', '\t', '\r', '\n', '(', ')', ',', ';'],
-            StringSplitOptions.RemoveEmptyEntries);
+        // One entry per open parenthesis: true when it opens a top-level CTE body ("AS (").
+        var parens = new Stack<bool>();
+        SqlToken? previous = null;
+        var previousClosedCte = false;
 
         foreach (var token in tokens)
         {
-            var upper = token.ToUpperInvariant();
-            if (Array.IndexOf(WriteKeywords, upper) >= 0)
-                return true;
+            if (token.Kind == SqlTokenKind.Word)
+            {
+                var upper = token.Text.ToUpperInvariant();
+                if (Array.IndexOf(WriteKeywords, upper) >= 0)
+                    return true;
+                if (upper == "REPLACE" && previousClosedCte)
+                    return true;
+            }
+
+            var closedCte = false;
+            if (token.Kind == SqlTokenKind.Punctuation && token.Text == "(")
+            {
+                var opensCte = parens.Count == 0
+                    && previous is { Kind: SqlTokenKind.Word } p
+                    && p.Text.Equals("AS", StringComparison.OrdinalIgnoreCase);
+                parens.Push(opensCte);
+            }
+            else if (token.Kind == SqlTokenKind.Punctuation && token.Text == ")" && parens.Count > 0)
+            {
+                closedCte = parens.Pop();
+            }
+
+            previousClosedCte = closedCte;
+            previous = token;
         }
 
         return false;
     }
 
-    private static string StripComments(string sql)
+    private enum SqlTokenKind
     {
-        var builder = new StringBuilder(sql.Length);
+        Whitespace,
+        Comment,
+        /// <summary>A bare keyword, identifier, number or parameter name.</summary>
+        Word,
+        /// <summary>A string literal, quoted identifier, or bracket/backtick identifier, including its delimiters.</summary>
+        Delimited,
+        /// <summary>Any other single character.</summary>
+        Punctuation,
+    }
+
+    private readonly record struct SqlToken(SqlTokenKind Kind, string Text);
+
+    /// <summary>
+    /// Splits SQL text into tokens. String literals ('...'), quoted identifiers ("..."), bracket
+    /// identifiers ([...]) and backtick identifiers (`...`) are returned as single
+    /// <see cref="SqlTokenKind.Delimited"/> tokens, so their contents never look like keywords or
+    /// separators. Doubled quotes inside a delimited token are treated as escapes.
+    /// </summary>
+    private static List<SqlToken> TokenizeSql(string sql)
+    {
+        var tokens = new List<SqlToken>();
         var i = 0;
         while (i < sql.Length)
         {
-            // Line comment
-            if (sql[i] == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
+            var start = i;
+            var c = sql[i];
+            SqlTokenKind kind;
+
+            if (char.IsWhiteSpace(c))
+            {
+                while (i < sql.Length && char.IsWhiteSpace(sql[i]))
+                    i++;
+                kind = SqlTokenKind.Whitespace;
+            }
+            else if (c == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
             {
                 while (i < sql.Length && sql[i] != '\n')
                     i++;
-                continue;
+                kind = SqlTokenKind.Comment;
             }
-
-            // Block comment
-            if (sql[i] == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
+            else if (c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
             {
-                i += 2;
-                while (i + 1 < sql.Length && !(sql[i] == '*' && sql[i + 1] == '/'))
+                var end = sql.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                i = end < 0 ? sql.Length : end + 2;
+                kind = SqlTokenKind.Comment;
+            }
+            else if (c is '\'' or '"' or '`')
+            {
+                i++;
+                while (i < sql.Length)
+                {
+                    if (sql[i] == c)
+                    {
+                        if (i + 1 < sql.Length && sql[i + 1] == c)
+                        {
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        break;
+                    }
                     i++;
-                i += 2;
-                continue;
+                }
+                kind = SqlTokenKind.Delimited;
+            }
+            else if (c == '[')
+            {
+                var end = sql.IndexOf(']', i + 1);
+                i = end < 0 ? sql.Length : end + 1;
+                kind = SqlTokenKind.Delimited;
+            }
+            else if (char.IsLetterOrDigit(c) || c is '_' or '$' || c > 127)
+            {
+                while (i < sql.Length && (char.IsLetterOrDigit(sql[i]) || sql[i] is '_' or '$' || sql[i] > 127))
+                    i++;
+                kind = SqlTokenKind.Word;
+            }
+            else
+            {
+                i++;
+                kind = SqlTokenKind.Punctuation;
             }
 
-            builder.Append(sql[i]);
-            i++;
+            tokens.Add(new SqlToken(kind, sql[start..i]));
         }
+
+        return tokens;
+    }
+
+    /// <summary>
+    /// Replaces each comment with a single space and leaves string literals and quoted
+    /// identifiers untouched, so <c>'--'</c> inside a literal is not treated as a comment.
+    /// </summary>
+    private static string StripComments(string sql)
+    {
+        var builder = new StringBuilder(sql.Length);
+        foreach (var token in TokenizeSql(sql))
+            builder.Append(token.Kind == SqlTokenKind.Comment ? " " : token.Text);
 
         return builder.ToString();
     }

@@ -16,11 +16,36 @@ public sealed class SqlGuardTests
     [InlineData("SELECT * FROM t; ")]
     [InlineData("-- a comment\nSELECT 1")]
     [InlineData("/* block */ SELECT 1")]
+    [InlineData("SELECT replace(name,'a','b') FROM t")]
+    [InlineData("SELECT * FROM t WHERE note = 'please update me'")]
+    [InlineData("SELECT ';' AS x")]
+    [InlineData("SELECT \"create\" FROM t")]
+    [InlineData("SELECT [create] FROM t")]
+    [InlineData("SELECT `drop` FROM t")]
+    [InlineData("SELECT '--' || name FROM t")]
+    [InlineData("SELECT 'it''s ; update' AS x")]
+    [InlineData("WITH x AS (SELECT 1) SELECT replace(a,'b','c') FROM x")]
     public void GuardSelectOnly_AllowsReadStatements(string sql)
     {
         ArgumentException.ThrowIfNullOrEmpty(sql);
         // Should not throw.
         SqliteExplorer.GuardSelectOnly(sql);
+    }
+
+    /// <summary>
+    /// Verifies that write statements still rejected after tokenizing literals and identifiers.
+    /// </summary>
+    /// <param name="sql">The SQL statement to test.</param>
+    [Theory]
+    [InlineData("SELECT 1; DROP TABLE t")]
+    [InlineData("WITH x AS (SELECT 1) DELETE FROM t")]
+    [InlineData("WITH x AS (SELECT 1) REPLACE INTO t VALUES (1)")]
+    [InlineData("WITH x AS (SELECT 1), y AS (SELECT 2) REPLACE INTO t VALUES (1)")]
+    [InlineData("REPLACE INTO t VALUES (1)")]
+    public void GuardSelectOnly_StillRejectsWriteAndBatchedStatements(string sql)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(sql);
+        Assert.Throws<ArgumentException>(() => SqliteExplorer.GuardSelectOnly(sql));
     }
 
     /// <summary>
