@@ -193,4 +193,89 @@ public sealed class SqliteExplorerTests
         Assert.Throws<FileNotFoundException>(() =>
             new SqliteExplorer("/tmp/definitely-not-a-real-database-file.db"));
     }
+
+    /// <summary>
+    /// Tests that the <see cref="SqliteExplorer"/> constructor opens a database stored in a temporary
+    /// directory under the user's home directory.
+    /// </summary>
+    [Fact]
+    public void Constructor_DatabaseUnderHomeDirectory_Opens()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var dir = Path.Combine(home, $".mcp-sqlite-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var db = new TestDatabase();
+            var dbPath = Path.Combine(dir, "app.db");
+            File.Copy(db.Path, dbPath);
+
+            using var explorer = new SqliteExplorer(dbPath);
+
+            Assert.Contains(explorer.ListTables(), t => t.Name == "authors");
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Tests that the <see cref="SqliteExplorer"/> constructor follows a symbolic link to a valid
+    /// database file and opens the target.
+    /// </summary>
+    [Fact]
+    public void Constructor_SymlinkToValidDatabase_Opens()
+    {
+        using var db = new TestDatabase();
+        var dir = Path.Combine(Path.GetTempPath(), $"mcp-sqlite-link-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var linkPath = Path.Combine(dir, "link.db");
+            File.CreateSymbolicLink(linkPath, db.Path);
+
+            using var explorer = new SqliteExplorer(linkPath);
+
+            Assert.Contains(explorer.ListTables(), t => t.Name == "authors");
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Tests that the <see cref="SqliteExplorer"/> constructor rejects a path that names a directory
+    /// with an <see cref="ArgumentException"/>.
+    /// </summary>
+    [Fact]
+    public void Constructor_DirectoryPath_Throws()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"mcp-sqlite-dir-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            Assert.Throws<ArgumentException>(() => new SqliteExplorer(dir));
+        }
+        finally
+        {
+            Directory.Delete(dir);
+        }
+    }
+
+    /// <summary>
+    /// Tests that the <see cref="SqliteExplorer"/> constructor rejects a device node such as /dev/null
+    /// with an <see cref="ArgumentException"/>. Returns early on Windows, which has no /dev/null.
+    /// </summary>
+    [Fact]
+    public void Constructor_DeviceNode_Throws()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        Assert.Throws<ArgumentException>(() => new SqliteExplorer("/dev/null"));
+    }
 }

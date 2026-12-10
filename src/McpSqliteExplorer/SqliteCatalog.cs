@@ -18,12 +18,6 @@ internal sealed class SqliteCatalog : ISqliteCatalog
     private readonly string _validatedDatabasePath;
     private bool _disposed;
 
-    /// <summary>
-    /// The base directory that database paths must be contained within for security.
-    /// This is the application's working directory where the server is launched.
-    /// </summary>
-    private static readonly string BaseDirectory = AppContext.BaseDirectory;
-
     /// <summary>Finalizer to ensure resources are released if Dispose is not called.</summary>
     ~SqliteCatalog()
     {
@@ -47,19 +41,18 @@ internal sealed class SqliteCatalog : ISqliteCatalog
     }
 
     /// <summary>
-    /// Validates that a database path is safe and contained within a reasonable sandbox directory.
-    /// Prevents path traversal attacks by ensuring the resolved path is within an allowed directory tree.
-    /// For security, this prevents access to system directories, user home directories, and other sensitive locations.
+    /// Validates that a database path names an existing regular file and returns its absolute path with
+    /// symlinks followed to the final target. Any location is accepted: the operator chooses the path, and
+    /// the database is always opened read-only.
     /// </summary>
     /// <param name="databasePath">The database path to validate.</param>
-    /// <returns>The validated and normalized absolute path.</returns>
-    /// <exception cref="ArgumentException">Thrown when the path is outside the allowed directories or is invalid.</exception>
-    /// <exception cref="ArgumentNullException">Thrown when the path is null.</exception>
+    /// <returns>The absolute path of the resolved database file.</returns>
+    /// <exception cref="ArgumentException">Thrown when the path is blank, names a directory, cannot be resolved (for example a symlink loop), or resolves to a device node instead of a regular file.</exception>
+    /// <exception cref="FileNotFoundException">Thrown when the path, after following symlinks, does not name an existing file.</exception>
     private static string ValidateDatabasePath(string databasePath)
     {
         ArgumentException.ThrowIfNullOrEmpty(databasePath, nameof(databasePath));
 
-        // Normalize the path: resolve relative segments and symlinks
         string fullPath;
         try
         {
@@ -70,151 +63,74 @@ internal sealed class SqliteCatalog : ISqliteCatalog
             throw new ArgumentException($"Invalid database path: {databasePath}", nameof(databasePath), ex);
         }
 
-        // Resolve any symlinks to prevent symlink-based path traversal
-        try
-        {
-            fullPath = Path.GetFullPath(ResolveSymlinks(fullPath));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // If we can't resolve symlinks, still allow the path as long as it's within allowed directories
-            // This maintains compatibility while still providing the base protection
-        }
-
-        // Normalize paths for comparison
-        string pathToCheck = fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-
-        // Security: Prevent access to sensitive system directories
-        // These are common locations that should never be accessible
-        string[] forbiddenPrefixes =
-        [
-            "/etc/",           // System configuration
-            "/bin/",           // System binaries
-            "/sbin/",          // System binaries
-            "/usr/",           // System directories
-            "/var/",           // System variable data
-            "/opt/",           // Optional packages
-            "/lib/",           // System libraries
-            "/lib64/",         // System libraries (64-bit)
-            "/root/",          // Root home directory
-            "/home/",          // User home directories
-            "/proc/",          // Process information
-            "/sys/",           // System information
-            "/dev/",           // Device files
-            "\\Device\\",       // Windows device namespace
-            "\\??\\",          // Windows device namespace
-            "C:\\Windows\\",    // Windows system directory
-            "C:\\Program Files", // Windows program files
-            "C:\\ProgramData",  // Windows program data
-        ];
-
-        foreach (var forbiddenPrefix in forbiddenPrefixes)
-        {
-            if (pathToCheck.StartsWith(forbiddenPrefix, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new ArgumentException(
-                    $"Database path '{databasePath}' resolves to '{fullPath}' which is in a forbidden system directory '{forbiddenPrefix}'. " +
-                    "Access to system directories is not permitted for security reasons.",
-                    nameof(databasePath));
-            }
-        }
-
-        // Security: Prevent directory traversal attempts (going above root)
-        // Check if the path contains ".." segments that could escape intended boundaries
-        if (pathToCheck.Contains("..") && !IsPathWithinSafeBoundaries(fullPath))
-        {
-            throw new ArgumentException(
-                $"Database path '{databasePath}' resolves to '{fullPath}' which attempts to traverse outside safe boundaries. " +
-                "Relative paths with '..' are not permitted.",
-                nameof(databasePath));
-        }
-
-        // Additional check: ensure the path is a file (not a directory traversal to a sensitive file)
-        if (string.IsNullOrEmpty(Path.GetFileName(fullPath)))
+        if (Directory.Exists(fullPath))
         {
             throw new ArgumentException(
                 $"Database path '{databasePath}' resolves to a directory, not a file.",
                 nameof(databasePath));
         }
 
-        // Ensure the file exists
-        if (!File.Exists(fullPath))
+        string resolvedPath;
+        try
         {
-            throw new FileNotFoundException($"SQLite database not found: {fullPath}", fullPath);
+            resolvedPath = ResolveSymlinks(fullPath);
+        }
+        catch (IOException ex)
+        {
+            throw new ArgumentException(
+                $"Database path '{databasePath}' could not be resolved.",
+                nameof(databasePath),
+                ex);
         }
 
-        return fullPath;
+        if (!File.Exists(resolvedPath))
+        {
+            throw new FileNotFoundException($"SQLite database not found: {resolvedPath}", resolvedPath);
+        }
+
+        if (IsDeviceFile(resolvedPath))
+        {
+            throw new ArgumentException(
+                $"Database path '{databasePath}' resolves to '{resolvedPath}', which is a device rather than a regular file.",
+                nameof(databasePath));
+        }
+
+        return resolvedPath;
     }
 
     /// <summary>
-    /// Checks if a path is within safe boundaries by ensuring it doesn't escape the intended sandbox.
-    /// This is a defense-in-depth check for paths that contain ".." segments.
+    /// Reports whether a resolved path is a device node rather than a regular file. .NET has no public
+    /// file-type API for Unix character or block devices, so on Unix this checks the <c>/dev/</c> prefix
+    /// together with <see cref="FileAttributes.Device"/>. Device nodes outside <c>/dev/</c> are not detected.
     /// </summary>
-    /// <param name="path">The path to check.</param>
-    /// <returns>True if the path is within safe boundaries; false otherwise.</returns>
-    private static bool IsPathWithinSafeBoundaries(string path)
+    /// <param name="path">The absolute, symlink-resolved path to check.</param>
+    /// <returns>True if the path is a device; false otherwise.</returns>
+    private static bool IsDeviceFile(string path)
     {
-        try
+        if ((new FileInfo(path).Attributes & FileAttributes.Device) != 0)
         {
-            // Get the absolute path and normalize it
-            string fullPath = Path.GetFullPath(path);
-
-            // Count directory separators to detect excessive traversal
-            // More than 10 ".." segments is definitely suspicious
-            int dotDotCount = 0;
-            for (int i = 0; i < fullPath.Length - 1; i++)
-            {
-                if (fullPath[i] == '.' && fullPath[i + 1] == '.' &&
-                    (i == 0 || fullPath[i - 1] == Path.DirectorySeparatorChar || fullPath[i - 1] == Path.AltDirectorySeparatorChar))
-                {
-                    dotDotCount++;
-                    if (dotDotCount > 10)
-                    {
-                        return false;
-                    }
-                }
-            }
-
             return true;
         }
-        catch
-        {
-            return false;
-        }
+
+        return !OperatingSystem.IsWindows() && path.StartsWith("/dev/", StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// Resolves symlinks in a file path. Returns the path unchanged if symlink resolution fails.
+    /// Follows the symlink chain at <paramref name="path"/> to its final target.
     /// </summary>
-    /// <param name="path">The path to resolve.</param>
-    /// <returns>The resolved path, or the original path if resolution fails.</returns>
+    /// <param name="path">The absolute path to resolve.</param>
+    /// <returns>The absolute path of the final target, or <paramref name="path"/> itself when it is not a symlink.
+    /// A dangling link returns the path of its missing target.</returns>
+    /// <exception cref="IOException">Thrown when the link chain cannot be followed, for example because it loops.</exception>
     private static string ResolveSymlinks(string path)
     {
-        try
+        var info = new FileInfo(path);
+        if (info.LinkTarget is null)
         {
-            // Try to get the final path after symlink resolution
-            var fileInfo = new FileInfo(path);
-            if (fileInfo.Exists)
-            {
-                string finalPath = fileInfo.FullName;
-
-                // Additional check: ensure the final path is still within base directory
-                string baseDir = BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                string finalPathTrimmed = finalPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-
-                if (finalPathTrimmed.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase))
-                {
-                    return finalPath;
-                }
-            }
-        }
-        catch
-        {
-            // If symlink resolution fails, return the original path
-            // The base directory check in ValidateDatabasePath will still catch invalid paths
+            return path;
         }
 
-        return path;
+        return info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path;
     }
 
     public IReadOnlyList<TableInfo> GetTables()
