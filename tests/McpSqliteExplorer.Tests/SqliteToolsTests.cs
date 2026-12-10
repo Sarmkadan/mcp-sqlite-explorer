@@ -547,5 +547,66 @@ namespace McpSqliteExplorer.Tests
     }
 
     #endregion
+
+    #region Duplicate column names
+
+    [Fact]
+    public void RunSelect_SelfJoinWithDuplicateNames_KeepsEveryValue()
+    {
+        var json = SqliteTools.RunSelect(_explorer,
+            "SELECT a.id, b.id FROM authors a JOIN authors b ON b.id = a.id + 1 ORDER BY a.id");
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        var columns = root.GetProperty("columns").EnumerateArray().Select(c => c.GetString()).ToArray();
+        Assert.Equal(new[] { "id", "id_2" }, columns);
+
+        var rows = root.GetProperty("rows").EnumerateArray().ToList();
+        Assert.Equal(2, rows.Count);
+
+        Assert.Equal(1, rows[0].GetProperty("id").GetInt64());
+        Assert.Equal(2, rows[0].GetProperty("id_2").GetInt64());
+        Assert.Equal(2, rows[1].GetProperty("id").GetInt64());
+        Assert.Equal(3, rows[1].GetProperty("id_2").GetInt64());
+        Assert.All(rows, row => Assert.Equal(2, row.EnumerateObject().Count()));
+    }
+
+    [Fact]
+    public void RunSelect_LiteralDuplicateColumns_KeepsEveryValue()
+    {
+        var json = SqliteTools.RunSelect(_explorer, "SELECT 1, 1");
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        var columns = root.GetProperty("columns").EnumerateArray().Select(c => c.GetString()).ToArray();
+        Assert.Equal(new[] { "1", "1_2" }, columns);
+
+        var rows = root.GetProperty("rows").EnumerateArray().ToList();
+        Assert.Single(rows);
+        Assert.Equal(1, rows[0].GetProperty("1").GetInt64());
+        Assert.Equal(1, rows[0].GetProperty("1_2").GetInt64());
+        Assert.Equal(2, rows[0].EnumerateObject().Count());
+    }
+
+    [Fact]
+    public void ExportQueryCsv_SelfJoinWithDuplicateNames_UsesUniqueHeader()
+    {
+        var csv = SqliteTools.ExportQueryCsv(_explorer,
+            "SELECT a.id, b.id FROM authors a JOIN authors b ON b.id = a.id + 1 ORDER BY a.id");
+
+        Assert.Equal("id,id_2\r\n1,2\r\n2,3\r\n", csv);
+    }
+
+    [Fact]
+    public void UniqueColumnNames_SuffixSkipsNamesAlreadyPresent()
+    {
+        var names = SqliteTools.UniqueColumnNames(new[] { "id", "id", "id_2" });
+
+        Assert.Equal(new[] { "id", "id_3", "id_2" }, names);
+    }
+
+    #endregion
     }
 }

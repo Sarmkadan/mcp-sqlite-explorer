@@ -26,7 +26,7 @@ internal static class SqliteCsv
         ArgumentNullException.ThrowIfNull(result);
 
         var builder = new StringBuilder();
-        AppendLine(builder, result.Columns);
+        AppendLine(builder, SqliteTools.UniqueColumnNames(result.Columns));
 
         foreach (var row in result.Rows)
         {

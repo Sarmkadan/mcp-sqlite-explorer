@@ -268,21 +268,61 @@ public sealed class SqliteTools
         }
     }
 
+    /// <summary>
+    /// Makes result column names unique so they can serve as JSON keys and CSV headers without losing values.
+    /// The first occurrence of a name is kept; each repeat gets the lowest <c>_N</c> suffix (N ≥ 2) that is not
+    /// another column name in the result, so <c>id, id</c> becomes <c>id, id_2</c>.
+    /// </summary>
+    /// <param name="columns">Column names as returned by SQLite, in column order.</param>
+    /// <returns>The same number of names, in the same order, with every name unique (ordinal, case-sensitive).</returns>
+    internal static IReadOnlyList<string> UniqueColumnNames(IReadOnlyList<string> columns)
+    {
+        var taken = new HashSet<string>(columns, StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var names = new string[columns.Count];
+
+        for (var i = 0; i < columns.Count; i++)
+        {
+            var name = columns[i];
+            if (seen.Add(name))
+            {
+                names[i] = name;
+                continue;
+            }
+
+            var suffix = 2;
+            string candidate;
+            do
+            {
+                candidate = $"{name}_{suffix}";
+                suffix++;
+            }
+            while (taken.Contains(candidate));
+
+            taken.Add(candidate);
+            seen.Add(candidate);
+            names[i] = candidate;
+        }
+
+        return names;
+    }
+
     internal static object ToPayload(QueryResult result)
     {
+        var columns = UniqueColumnNames(result.Columns);
         var rows = result.Rows
             .Select(row =>
             {
-                var dict = new Dictionary<string, object?>(result.Columns.Count);
-                for (var i = 0; i < result.Columns.Count; i++)
-                    dict[result.Columns[i]] = row[i];
+                var dict = new Dictionary<string, object?>(columns.Count);
+                for (var i = 0; i < columns.Count; i++)
+                    dict[columns[i]] = row[i];
                 return dict;
             })
             .ToList();
 
         return new
         {
-            columns = result.Columns,
+            columns,
             rowCount = rows.Count,
             appliedRowCap = result.AppliedRowCap,
             truncated = result.Truncated,
