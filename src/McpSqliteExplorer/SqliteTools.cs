@@ -87,7 +87,6 @@ public sealed class SqliteTools
     /// <param name="explorer">The <see cref="SqliteExplorer"/> instance to query.</param>
     /// <param name="table">Name of the table or view whose indexes should be listed.</param>
     /// <returns>A JSON string containing the table name, index count, and index details.</returns>
-    [McpServerTool(Name = "list_indexes")]
     [Description("List the indexes defined on a table or view, including uniqueness, origin, partial flag and the indexed columns.")]
     public static string ListIndexes(
         SqliteExplorer explorer,
@@ -189,7 +188,6 @@ public sealed class SqliteTools
     /// <param name="explorer">The <see cref="SqliteExplorer"/> instance to query.</param>
     /// <param name="table">Name of the table or view to analyse.</param>
     /// <returns>A JSON string containing the table name, row count, and column statistics.</returns>
-    [McpServerTool(Name = "table_stats")]
     [Description("Return basic statistics for a table: total row count and, for the first up‑to‑20 columns, the number of NULL values per column.")]
     public static string TableStats(
         SqliteExplorer explorer,

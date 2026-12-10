@@ -133,14 +133,32 @@ public sealed class SqliteAnalysisTools
     }
 
     [McpServerTool(Name = "table_stats")]
-    [Description("Per‑table size overview: row count, column count, index count and on‑disk size estimate (when the SQLite build exposes dbstat).")]
-    public static string TableStatsOverview(SqliteExplorer explorer)
+    [Description("Without a table: per‑table size overview (row count, column count, index count and on‑disk size estimate when the SQLite build exposes dbstat). With a table: that table's total row count and NULL count for each of its first 20 columns.")]
+    public static string TableStatsOverview(
+        SqliteExplorer explorer,
+        [Description("Optional table or view name. Omit for the all-tables overview; provide it for the per-column NULL counts of that table.")] string? table = null)
     {
         return Guarded(() =>
         {
             ValidateExplorer(explorer);
-            var stats = explorer.GetTableStats();
-            return new { count = stats.Count, tables = stats };
+            if (table is null)
+            {
+                var stats = explorer.GetTableStats();
+                return new { count = stats.Count, tables = stats };
+            }
+
+            ValidateString(table, nameof(table));
+            var profile = explorer.TableStats(table);
+            return new
+            {
+                table = profile.Table,
+                rowCount = profile.RowCount,
+                columnStats = profile.Columns.Select(c => new
+                {
+                    c.Name,
+                    nullCount = c.NullCount
+                }).ToList()
+            };
         });
     }
 

@@ -71,7 +71,7 @@ Columns come from `describe_table` with `{"table": "orders"}` (trimmed to two of
 }
 ```
 
-Row counts come from `table_stats` called with no arguments (per-table overview; tables only, no views):
+Row counts come from `table_stats` called with no arguments (per-table overview; tables only, no views). Passing `{"table": "orders"}` instead returns that table's row count and NULL count per column:
 
 ```json
 {

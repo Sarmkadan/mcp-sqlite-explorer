@@ -173,6 +173,18 @@ namespace McpSqliteExplorer.Tests
         }
 
         [Fact]
+        public void TableStatsOverview_WithTable_ReturnsColumnNullCounts()
+        {
+            var json = SqliteAnalysisTools.TableStatsOverview(_explorer, "child");
+            var root = ParseJson(json);
+
+            Assert.Equal("child", root.GetProperty("table").GetString());
+            Assert.True(root.TryGetProperty("rowCount", out _));
+            Assert.NotEmpty(root.GetProperty("columnStats").EnumerateArray());
+            Assert.False(root.TryGetProperty("tables", out _));
+        }
+
+        [Fact]
         public void TableStatsOverview_ReturnsStats()
         {
             var json = SqliteAnalysisTools.TableStatsOverview(_explorer);
