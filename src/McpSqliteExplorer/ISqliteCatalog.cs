@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 
 namespace McpSqliteExplorer;
 
@@ -57,18 +59,39 @@ public interface ISqliteCatalog : IDisposable
 
 /// <summary>
 /// Decorator that memoizes schema results within a single tool call.
-/// Schema is stable within a tool call, so we can cache results to avoid
-/// N+1 PRAGMA storms when analyzing databases with hundreds of tables.
+/// Results are keyed by the schema version, so they are dropped when the file's schema changes.
+/// The version is re-read at most once per cache TTL, which keeps N+1 PRAGMA storms down while
+/// still picking up schema changes made by other processes.
 /// </summary>
 public sealed class MemoizingSqliteCatalog : ISqliteCatalog
 {
     private readonly ISqliteCatalog _inner;
-    private readonly Dictionary<string, object> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly TimeSpan _cacheTtl;
+    private readonly ConcurrentDictionary<string, object> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _schemaVersionLock = new();
     private string? _schemaVersion;
+    private long _schemaVersionReadAt;
 
     public MemoizingSqliteCatalog(ISqliteCatalog inner)
+        : this(inner, TimeSpan.Zero)
+    {
+    }
+
+    /// <summary>
+    /// Creates a memoizing decorator over <paramref name="inner"/>.
+    /// </summary>
+    /// <param name="inner">The catalog whose results are cached.</param>
+    /// <param name="cacheTtl">How long a schema version read is trusted before the file is checked again.
+    /// <see cref="TimeSpan.Zero"/> re-reads the schema version on every call.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="inner"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="cacheTtl"/> is negative.</exception>
+    public MemoizingSqliteCatalog(ISqliteCatalog inner, TimeSpan cacheTtl)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        if (cacheTtl < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(cacheTtl), cacheTtl, "Cache TTL must not be negative.");
+
+        _cacheTtl = cacheTtl;
     }
 
     public IReadOnlyList<TableInfo> GetTables()
@@ -131,9 +154,20 @@ public sealed class MemoizingSqliteCatalog : ISqliteCatalog
 
     public string GetSchemaVersion()
     {
-        // Cache schema version to avoid repeated PRAGMA calls
-        _schemaVersion ??= _inner.GetSchemaVersion();
-        return _schemaVersion;
+        lock (_schemaVersionLock)
+        {
+            var now = Stopwatch.GetTimestamp();
+            if (_schemaVersion is not null && Stopwatch.GetElapsedTime(_schemaVersionReadAt, now) < _cacheTtl)
+                return _schemaVersion;
+
+            var version = _inner.GetSchemaVersion();
+            if (version != _schemaVersion)
+                _cache.Clear();
+
+            _schemaVersion = version;
+            _schemaVersionReadAt = now;
+            return version;
+        }
     }
 
     public void Dispose()

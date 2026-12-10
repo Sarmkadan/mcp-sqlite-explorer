@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -220,6 +221,157 @@ namespace McpSqliteExplorer.Tests
             // called only once (for the first schema version detection).
             // We verify this indirectly by the fact that repeated calls don't throw
             // and return consistent data.
+        }
+
+        /// <summary>
+        /// A schema-version change must drop cached tables and columns so the next call sees the new schema.
+        /// </summary>
+        [Fact]
+        public void SchemaVersionChange_InvalidatesCachedTablesAndColumns()
+        {
+            var inner = new FakeSqliteCatalog();
+            using var memoizingCatalog = new MemoizingSqliteCatalog(inner, TimeSpan.Zero);
+
+            Assert.Single(memoizingCatalog.GetTables());
+            Assert.Single(memoizingCatalog.GetColumns("authors"));
+
+            inner.ChangeSchema(new[] { new TableInfo("authors", "table"), new TableInfo("books", "table") },
+                new[] { new ColumnInfo("id", "INTEGER", false, null, true), new ColumnInfo("email", "TEXT", false, null, false) });
+
+            Assert.Equal(2, memoizingCatalog.GetTables().Count);
+            Assert.Equal(2, memoizingCatalog.GetColumns("authors").Count);
+        }
+
+        /// <summary>
+        /// With a non-zero TTL the schema version is not re-read inside the window, so a change is
+        /// served from cache until the TTL elapses.
+        /// </summary>
+        [Fact]
+        public void NonZeroTtl_DoesNotReReadSchemaVersionWithinWindow()
+        {
+            var inner = new FakeSqliteCatalog();
+            using var memoizingCatalog = new MemoizingSqliteCatalog(inner, TimeSpan.FromHours(1));
+
+            Assert.Single(memoizingCatalog.GetColumns("authors"));
+            inner.ChangeSchema(new[] { new TableInfo("authors", "table") },
+                new[] { new ColumnInfo("id", "INTEGER", false, null, true), new ColumnInfo("email", "TEXT", false, null, false) });
+
+            Assert.Single(memoizingCatalog.GetColumns("authors"));
+            Assert.Equal(1, inner.SchemaVersionReads);
+        }
+
+        /// <summary>
+        /// With a zero TTL the schema version is re-read on every call, but unchanged results are still memoized.
+        /// </summary>
+        [Fact]
+        public void ZeroTtl_ReadsSchemaVersionOnEveryCall_AndMemoizesUnchangedData()
+        {
+            var inner = new FakeSqliteCatalog();
+            using var memoizingCatalog = new MemoizingSqliteCatalog(inner, TimeSpan.Zero);
+
+            memoizingCatalog.GetColumns("authors");
+            memoizingCatalog.GetColumns("authors");
+
+            Assert.Equal(2, inner.SchemaVersionReads);
+            Assert.Equal(1, inner.ColumnReads);
+        }
+
+        /// <summary>
+        /// Parallel GetColumns calls, including ones that race with schema-version changes, must not throw.
+        /// </summary>
+        [Fact]
+        public void ParallelGetColumns_DoesNotThrow()
+        {
+            var inner = new FakeSqliteCatalog();
+            using var memoizingCatalog = new MemoizingSqliteCatalog(inner, TimeSpan.Zero);
+            var failures = new ConcurrentBag<Exception>();
+
+            Parallel.For(0, 2000, i =>
+            {
+                try
+                {
+                    if (i % 100 == 0)
+                        inner.BumpSchemaVersion();
+
+                    var columns = memoizingCatalog.GetColumns($"table_{i % 20}");
+                    Assert.NotEmpty(columns);
+                }
+                catch (Exception ex)
+                {
+                    failures.Add(ex);
+                }
+            });
+
+            Assert.Empty(failures);
+        }
+
+        /// <summary>
+        /// Thread-safe in-memory <see cref="ISqliteCatalog"/> that counts reads and lets tests change the schema.
+        /// </summary>
+        private sealed class FakeSqliteCatalog : ISqliteCatalog
+        {
+            private readonly object _gate = new();
+            private int _version = 1;
+            private IReadOnlyList<TableInfo> _tables = new[] { new TableInfo("authors", "table") };
+            private IReadOnlyList<ColumnInfo> _columns = new[] { new ColumnInfo("id", "INTEGER", false, null, true) };
+
+            public int SchemaVersionReads { get; private set; }
+
+            public int ColumnReads { get; private set; }
+
+            public void ChangeSchema(IReadOnlyList<TableInfo> tables, IReadOnlyList<ColumnInfo> columns)
+            {
+                lock (_gate)
+                {
+                    _tables = tables;
+                    _columns = columns;
+                    _version++;
+                }
+            }
+
+            public void BumpSchemaVersion()
+            {
+                lock (_gate)
+                {
+                    _version++;
+                }
+            }
+
+            public IReadOnlyList<TableInfo> GetTables()
+            {
+                lock (_gate)
+                {
+                    return _tables;
+                }
+            }
+
+            public IReadOnlyList<ColumnInfo> GetColumns(string table)
+            {
+                lock (_gate)
+                {
+                    ColumnReads++;
+                    return _columns;
+                }
+            }
+
+            public IReadOnlyList<ForeignKeyInfo> GetForeignKeys(string table) => Array.Empty<ForeignKeyInfo>();
+
+            public IReadOnlyList<IndexInfo> GetIndexes(string table) => Array.Empty<IndexInfo>();
+
+            public IReadOnlyList<ForeignKeyInfo> GetForeignKeyGraph() => Array.Empty<ForeignKeyInfo>();
+
+            public string GetSchemaVersion()
+            {
+                lock (_gate)
+                {
+                    SchemaVersionReads++;
+                    return _version.ToString();
+                }
+            }
+
+            public void Dispose()
+            {
+            }
         }
     }
 }

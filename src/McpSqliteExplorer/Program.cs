@@ -29,7 +29,7 @@ builder.Services.AddMcpSqliteExplorerOptions();
 builder.Services.AddSingleton(sp =>
 {
     var options = sp.GetRequiredService<IOptions<McpSqliteExplorerOptions>>().Value;
-    return new SqliteExplorer(options.DatabasePath)
+    return new SqliteExplorer(options.DatabasePath, null, options.CatalogCacheTtl)
     {
         QueryTimeoutSeconds = (int)options.QueryTimeout.TotalSeconds,
     };

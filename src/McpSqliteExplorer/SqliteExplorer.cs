@@ -177,6 +177,19 @@ public sealed partial class SqliteExplorer : IDisposable, ISqliteCatalog
     /// <param name="databasePath">Path to the SQLite database.</param>
     /// <param name="logger">Logger used for database and query events, or null to disable logging.</param>
     public SqliteExplorer(string databasePath, ILogger? logger)
+        : this(databasePath, logger, TimeSpan.Zero)
+    {
+    }
+
+    /// <summary>
+    /// Creates a read-only SQLite explorer with optional structured logging and a schema cache TTL.
+    /// </summary>
+    /// <param name="databasePath">Path to the SQLite database.</param>
+    /// <param name="logger">Logger used for database and query events, or null to disable logging.</param>
+    /// <param name="catalogCacheTtl">How long schema metadata may be served before the file's schema version is
+    /// checked again. <see cref="TimeSpan.Zero"/> checks on every call.</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="catalogCacheTtl"/> is negative.</exception>
+    public SqliteExplorer(string databasePath, ILogger? logger, TimeSpan catalogCacheTtl)
     {
         if (string.IsNullOrWhiteSpace(databasePath))
             throw new ArgumentException("Database path must not be empty.", nameof(databasePath));
@@ -197,7 +210,7 @@ public sealed partial class SqliteExplorer : IDisposable, ISqliteCatalog
 
         // Create the catalog that centralizes all schema access
         var baseCatalog = new SqliteCatalog(_validatedDatabasePath);
-        _catalog = new MemoizingSqliteCatalog(baseCatalog);
+        _catalog = new MemoizingSqliteCatalog(baseCatalog, catalogCacheTtl);
     }
 
     /// <summary>
