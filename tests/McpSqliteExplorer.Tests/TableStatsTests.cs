@@ -165,5 +165,110 @@ namespace McpSqliteExplorer.Tests
                     File.Delete(tempPath);
             }
         }
+
+        [Fact]
+        public void TableStats_ColumnNameWithEmbeddedQuote_IsCountedCorrectly()
+        {
+            var tempPath = Path.GetTempFileName();
+            try
+            {
+                using (var conn = new SqliteConnection($"Data Source={tempPath}"))
+                {
+                    conn.Open();
+                    using var cmd = conn.CreateCommand();
+                    cmd.CommandText = @"
+                    CREATE TABLE quoted (
+                        ""odd""""name"" TEXT,
+                        plain INTEGER
+                    );
+                    INSERT INTO quoted (""odd""""name"", plain) VALUES ('x', 1);
+                    INSERT INTO quoted (""odd""""name"", plain) VALUES (NULL, 2);
+                    ";
+                    cmd.ExecuteNonQuery();
+                }
+
+                var explorer = new SqliteExplorer(tempPath);
+                var stats = explorer.TableStats("quoted");
+
+                Assert.Equal(2, stats.RowCount);
+                var dict = stats.Columns.ToDictionary(c => c.Name, c => c.NullCount);
+                Assert.Equal(1, dict["odd\"name"]);
+                Assert.Equal(0, dict["plain"]);
+            }
+            finally
+            {
+                if (File.Exists(tempPath))
+                    File.Delete(tempPath);
+            }
+        }
+
+        [Fact]
+        public void TableStats_ColumnNamedLikeNullAlias_DoesNotCollideWithBaseColumn()
+        {
+            var tempPath = Path.GetTempFileName();
+            try
+            {
+                using (var conn = new SqliteConnection($"Data Source={tempPath}"))
+                {
+                    conn.Open();
+                    using var cmd = conn.CreateCommand();
+                    cmd.CommandText = @"
+                    CREATE TABLE shadow (
+                        name TEXT,
+                        name_nulls TEXT
+                    );
+                    INSERT INTO shadow (name, name_nulls) VALUES ('a', NULL);
+                    INSERT INTO shadow (name, name_nulls) VALUES (NULL, NULL);
+                    INSERT INTO shadow (name, name_nulls) VALUES (NULL, 'b');
+                    ";
+                    cmd.ExecuteNonQuery();
+                }
+
+                var explorer = new SqliteExplorer(tempPath);
+                var stats = explorer.TableStats("shadow");
+
+                Assert.Equal(3, stats.RowCount);
+                var dict = stats.Columns.ToDictionary(c => c.Name, c => c.NullCount);
+                Assert.Equal(2, dict["name"]);
+                Assert.Equal(2, dict["name_nulls"]);
+            }
+            finally
+            {
+                if (File.Exists(tempPath))
+                    File.Delete(tempPath);
+            }
+        }
+
+        [Fact]
+        public void TableStats_EmptyTable_ReportsZeroCountsAndRates()
+        {
+            var tempPath = Path.GetTempFileName();
+            try
+            {
+                using (var conn = new SqliteConnection($"Data Source={tempPath}"))
+                {
+                    conn.Open();
+                    using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "CREATE TABLE empty_table (id INTEGER, label TEXT);";
+                    cmd.ExecuteNonQuery();
+                }
+
+                var explorer = new SqliteExplorer(tempPath);
+                var stats = explorer.TableStats("empty_table");
+
+                Assert.Equal(0, stats.RowCount);
+                Assert.Equal(2, stats.Columns.Count);
+                Assert.All(stats.Columns, c =>
+                {
+                    Assert.Equal(0, c.NullCount);
+                    Assert.Equal(0.0, c.NullRate);
+                });
+            }
+            finally
+            {
+                if (File.Exists(tempPath))
+                    File.Delete(tempPath);
+            }
+        }
     }
 }

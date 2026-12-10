@@ -448,26 +448,28 @@ public sealed partial class SqliteExplorer : IDisposable, ISqliteCatalog
         // count for each of the selected columns.
         var sb = new StringBuilder();
         sb.Append("SELECT COUNT(*) AS rowCount");
-        foreach (var col in columns)
+        for (var i = 0; i < columns.Count; i++)
         {
-            // Use a CASE expression to count NULLs per column.
-            sb.Append($", SUM(CASE WHEN {QuoteIdentifier(col.Name)} IS NULL THEN 1 ELSE 0 END) AS {QuoteIdentifier(col.Name + "_nulls")}");
+            // Use a CASE expression to count NULLs per column. Aliases are positional
+            // so they cannot collide with real column names; values are read by ordinal.
+            sb.Append($", SUM(CASE WHEN {QuoteIdentifier(columns[i].Name)} IS NULL THEN 1 ELSE 0 END) AS {QuoteIdentifier($"n{i}")}");
         }
         sb.Append($" FROM {QuoteIdentifier(safeName)};");
 
         var sql = sb.ToString();
 
         // Execute the query (it is read-only by construction).
-        var result = ExecuteReadOnlyCore(sql, DefaultRowCap);
+        var result = ExecuteReadOnly(sql, DefaultRowCap);
 
         // The result will contain exactly one row.
         var row = result.Rows[0];
-        var rowCount = Convert.ToInt64(Convert.ToInt32(row[0]));
+        var rowCount = ToCount(row[0]);
 
         var profiles = new List<ColumnProfile>();
         for (int i = 0; i < columns.Count; i++)
         {
-            var nullCount = Convert.ToInt64(Convert.ToInt32(row[i + 1]));
+            // SUM over an empty table yields NULL, which counts as zero.
+            var nullCount = ToCount(row[i + 1]);
             var nullRate = rowCount == 0 ? 0.0 : Math.Round((double)nullCount / rowCount, 4);
             profiles.Add(new ColumnProfile(
                 Name: columns[i].Name,
@@ -881,12 +883,11 @@ public sealed partial class SqliteExplorer : IDisposable, ISqliteCatalog
         };
     }
 
-    private static string QuoteIdentifier(string identifier)
-    {
-        if (identifier.Contains('"'))
-            throw new ArgumentException($"Identifier contains invalid characters: {identifier}");
-        return '"' + identifier + '"';
-    }
+    private static string QuoteIdentifier(string identifier) =>
+        '"' + identifier.Replace("\"", "\"\"") + '"';
+
+    private static long ToCount(object? value) =>
+        value is null or DBNull ? 0L : Convert.ToInt64(value);
 
     /// <inheritdoc />
     public IReadOnlyList<TableInfo> GetTables() => _catalog.GetTables();

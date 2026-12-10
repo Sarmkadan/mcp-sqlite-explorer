@@ -42,7 +42,7 @@ public class IdentifierInjectionTests
     }
 
     [Fact]
-    public void TableWithDoubleQuotes_ThrowsException()
+    public void TableWithDoubleQuotes_IsQuotedCorrectly()
     {
         // Arrange
         var tempDbPath = System.IO.Path.GetTempFileName();
@@ -62,8 +62,12 @@ public class IdentifierInjectionTests
 
             using var explorer = new SqliteExplorer(tempDbPath);
 
-            // Act & Assert
-            Assert.Throws<ArgumentException>(() => explorer.DescribeTable("table\"with\"quotes"));
+            // Act
+            var columns = explorer.DescribeTable("table\"with\"quotes");
+
+            // Assert: embedded quotes are doubled when quoting, so the table resolves.
+            Assert.Single(columns);
+            Assert.Equal("id", columns[0].Name);
         }
         finally
         {
